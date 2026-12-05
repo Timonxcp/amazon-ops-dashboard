@@ -124,12 +124,13 @@ for (const p of products) {
   let ok = null;
   for (let i = 0; i < 5; i += 1) {
     try {
-      ok = await callXydc("/v1/asins/trafficScore/trend/daily", {
+      ok = await callXydc("/v1/asins/traffic/trend/daily", {
         asin: p.asin,
         country: "US",
         startDate: addDays(end, -29),
         endDate: end,
       });
+      if (!Array.isArray(ok?.trends)) throw new Error(`xydc missing daily trends for ${p.asin}`);
       trendEnd = end;
       break;
     } catch (err) {
@@ -147,7 +148,7 @@ for (const p of products) {
 }
 
 // Lightweight normalize (aligned with xydc-normalize.js)
-const trafficList = Array.isArray(traffic) ? traffic : traffic?.list || traffic?.data || [];
+const trafficList = Array.isArray(traffic) ? traffic : traffic?.entities || traffic?.list || traffic?.data || [];
 const summary = products.map((p, i) => {
   const hit =
     trafficList.find((t) => t.asin === p.asin) ||
@@ -155,7 +156,7 @@ const summary = products.map((p, i) => {
     {};
   const kw = keywordResults[i]?.list || keywordResults[i]?.data?.list || keywordResults[i]?.data || [];
   const list = Array.isArray(kw) ? kw : kw.list || [];
-  const totalKeywords = Number(kw.total ?? list.length ?? 0);
+  const totalKeywords = Number(keywordResults[i]?.total ?? keywordResults[i]?.data?.total ?? kw.total ?? list.length);
   return {
     asin: p.asin,
     msku: p.msku,
@@ -164,8 +165,8 @@ const summary = products.map((p, i) => {
     organicTrafficScore: Number(hit.organicTrafficScore ?? hit.organicTraffic ?? 0),
     advertisingTrafficScore: Number(hit.advertisingTrafficScore ?? hit.advertisingTraffic ?? 0),
     allKeywordCount: totalKeywords,
-    organicKeywordCount: Number(hit.organicKeywordCount ?? 0),
-    advertisingKeywordCount: Number(hit.advertisingKeywordCount ?? 0),
+    organicKeywordCount: Number(hit.organicSearchTermCount ?? hit.organicKeywordCount ?? 0),
+    advertisingKeywordCount: Number(hit.advertisingSearchTermCount ?? hit.advertisingKeywordCount ?? 0),
     snapshotThrough: trendEnd,
   };
 });
@@ -173,35 +174,38 @@ const summary = products.map((p, i) => {
 const performance = products.flatMap((p, i) => {
   const kw = keywordResults[i]?.list || keywordResults[i]?.data?.list || keywordResults[i]?.data || [];
   const list = Array.isArray(kw) ? kw : kw.list || [];
-  return list.map((row) => ({
-    msku: p.msku,
-    productName: p.productName,
-    asin: p.asin,
-    searchTerm: row.searchTerm ?? row.searchTermName ?? row.keyword ?? "",
-    trafficType: row.trafficType ?? row.trafficTypeCode ?? "both",
-    totalTraffic: Number(row.totalTraffic ?? row.traffic ?? 0),
-    organicTraffic: Number(row.organicTraffic ?? 0),
-    advertisingTraffic: Number(row.advertisingTraffic ?? 0),
-    totalGrowthRate: row.totalGrowthRate ?? null,
-    organicRank: row.organicRank ?? null,
-    advertisingRank: row.advertisingRank ?? null,
-  }));
+  return list.map((row) => {
+    const t = row.trafficSummary?.traffic;
+    return {
+      msku: p.msku,
+      productName: p.productName,
+      asin: p.asin,
+      searchTerm: row.searchTerm ?? row.searchTermName ?? row.keyword ?? "",
+      trafficType: row.trafficType ?? row.trafficTypeCode ?? "both",
+      totalTraffic: Number(t?.total ?? row.totalTraffic ?? row.traffic ?? 0),
+      organicTraffic: Number(t?.organic ?? row.organicTraffic ?? 0),
+      advertisingTraffic: Number(t?.advertising ?? row.advertisingTraffic ?? 0),
+      totalGrowthRate: t?.totalGrowthRate ?? row.totalGrowthRate ?? null,
+      organicRank: row.organicRank ?? row.ranks?.find((rank) => rank.position === "or")?.totalRank ?? null,
+      advertisingRank: row.advertisingRank ?? row.ranks?.find((rank) => rank.position === "sp")?.totalRank ?? null,
+    };
+  });
 });
 
 const daily = products.flatMap((p, i) => {
-  const t = trendResults[i];
-  const rows = Array.isArray(t?.trends) ? t.trends : Array.isArray(t?.list) ? t.list : Array.isArray(t) ? t : [];
+  const rows = trendResults[i].trends;
   return rows.map((row) => {
-    const s = row.summaryTrafficScore || row;
+    const { organic, advertising } = row.summaryTraffic ?? {};
+    if (!Number.isFinite(organic) || !Number.isFinite(advertising)) {
+      throw new Error(`xydc invalid daily traffic for ${p.asin} on ${row.date}`);
+    }
     return {
       asin: p.asin,
       msku: p.msku,
       date: row.date ?? row.statDate ?? "",
-      organicTrafficScore: Number(s.organic ?? s.organicTrafficScore ?? 0),
-      advertisingTrafficScore: Number(s.advertising ?? s.advertisingTrafficScore ?? 0),
-      totalTrafficScore: Number(
-        (s.organic ?? s.organicTrafficScore ?? 0) + (s.advertising ?? s.advertisingTrafficScore ?? 0)
-      ),
+      organicTrafficScore: organic,
+      advertisingTrafficScore: advertising,
+      totalTrafficScore: organic + advertising,
     };
   });
 });
